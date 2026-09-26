@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "khanoumi": {
+      "command": "node",
+      "args": ["src/index.js"]
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "khanoumi-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Read-only MCP demo for the Khanoumi catalog.",
+  "scripts": {
+    "start": "node src/index.js --http",
+    "verify": "node scripts/verify.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
