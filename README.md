@@ -77,6 +77,10 @@ That listens on `PORT` (default 8787). Clients post JSON-RPC to `/mcp`.
 
 A brand filter is applied again on the result, so a Sheglam search stays Sheglam. A query has to appear in the product or brand name.
 
-## Limits
+## How fresh the data is
 
-Responses are cached for 3 minutes, and calls are spaced 400ms apart. Prices move. The product link is the place to confirm. There is no cart, checkout, wishlist, or order tool. Review text is not included. The product card includes the rating and how many comments the page shows.
+![How a question reaches Khanoumi](assets/how-it-works.png)
+
+Nothing is stored as a product database. Each call reads Khanoumi's public catalog. A response is kept in memory for 3 minutes so a follow-up question does not hit Khanoumi again immediately. After that, the next call reads Khanoumi again. Prices and stock change on Khanoumi's side whenever they change there.
+
+Calls are spaced 400ms apart. The product link is the place to confirm a price. There is no cart, checkout, wishlist, or order tool. Review text is not included. The product page includes the rating and how many comments it shows.
