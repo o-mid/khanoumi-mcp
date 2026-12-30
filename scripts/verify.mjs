@@ -1,4 +1,4 @@
-const base = process.env.KHANOUMI_MCP_URL || "http://127.0.0.1:8794";
+const base = process.env.KHANOUMI_MCP_URL || "http://127.0.0.1:8787";
 let id = 0;
 
 async function rpc(method, params) {

@@ -6,6 +6,7 @@
   "description": "Read-only MCP demo for the Khanoumi catalog.",
   "scripts": {
     "start": "node src/index.js --http",
+    "test": "node --test test/*.test.js",
     "verify": "node scripts/verify.mjs"
   },
   "engines": {

@@ -7,6 +7,7 @@ import {
 } from "./khanoumi.js";
 
 const sorts = ["relevance", "popular", "cheapest", "expensive", "newest"];
+const MAX_TEXT = 200;
 
 export const tools = [
   {
@@ -16,16 +17,17 @@ export const tools = [
     inputSchema: {
       type: "object",
       properties: {
-        query: { type: "string", description: "Product words. Optional when brand or category is set." },
-        brand: { type: "string", description: "Brand slug, for example sheglam." },
-        category: { type: "string", description: "Category key from search_filters, for example cat1Key:skincare." },
-        min_price: { type: "integer" },
-        max_price: { type: "integer" },
+        query: { type: "string", maxLength: MAX_TEXT, description: "Product words. Optional when brand or category is set." },
+        brand: { type: "string", maxLength: MAX_TEXT, description: "Brand slug, for example sheglam." },
+        category: { type: "string", maxLength: MAX_TEXT, description: "Category key from search_filters, for example cat1Key:skincare." },
+        min_price: { type: "integer", minimum: 0 },
+        max_price: { type: "integer", minimum: 0 },
         in_stock: { type: "boolean" },
         sort: { type: "string", enum: sorts },
         page: { type: "integer", minimum: 1 },
         limit: { type: "integer", minimum: 1, maximum: 10 },
       },
+      anyOf: [{ required: ["query"] }, { required: ["brand"] }, { required: ["category"] }],
     },
     annotations: { readOnlyHint: true },
   },
@@ -34,7 +36,7 @@ export const tools = [
     description: "Categories, brands, and the Toman price span for a query. Use a category key in search_khanoumi.",
     inputSchema: {
       type: "object",
-      properties: { query: { type: "string" } },
+      properties: { query: { type: "string", minLength: 1, maxLength: MAX_TEXT } },
       required: ["query"],
     },
     annotations: { readOnlyHint: true },
@@ -45,7 +47,7 @@ export const tools = [
     inputSchema: {
       type: "object",
       properties: {
-        query: { type: "string" },
+        query: { type: "string", maxLength: MAX_TEXT },
         limit: { type: "integer", minimum: 1, maximum: 10 },
       },
     },
@@ -57,7 +59,7 @@ export const tools = [
     inputSchema: {
       type: "object",
       properties: {
-        slug: { type: "string" },
+        slug: { type: "string", minLength: 1, maxLength: MAX_TEXT },
         limit: { type: "integer", minimum: 1, maximum: 8 },
       },
       required: ["slug"],
@@ -69,7 +71,7 @@ export const tools = [
     description: "One product: price, stock, rating, description, and each color with its own price.",
     inputSchema: {
       type: "object",
-      properties: { id: { type: "string", description: "Product slug from search." } },
+      properties: { id: { type: "string", minLength: 1, maxLength: MAX_TEXT, description: "Product slug from search." } },
       required: ["id"],
     },
     annotations: { readOnlyHint: true },
@@ -80,57 +82,95 @@ function textResult(data, isError = false) {
   return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }], isError };
 }
 
-function limitOf(value, fallback, max) {
-  return Math.min(max, Math.max(1, Number(value) || fallback));
+function asObject(args) {
+  if (args == null) return {};
+  if (typeof args !== "object" || Array.isArray(args)) {
+    throw new Error("arguments must be an object");
+  }
+  return args;
 }
 
-function money(value) {
-  if (value == null || value === "") return null;
-  const n = Number(value);
-  return Number.isFinite(n) ? n : null;
+function optionalString(args, key) {
+  if (!(key in args) || args[key] == null) return "";
+  if (typeof args[key] !== "string") throw new Error(`${key} must be a string`);
+  const value = args[key].trim();
+  if (value.length > MAX_TEXT) throw new Error(`${key} must be at most ${MAX_TEXT} characters`);
+  return value;
+}
+
+function requiredString(args, key) {
+  const value = optionalString(args, key);
+  if (!value) throw new Error(`${key} is required`);
+  return value;
+}
+
+function optionalInt(args, key, { min, max, fallback }) {
+  if (!(key in args) || args[key] == null || args[key] === "") return fallback;
+  if (typeof args[key] !== "number" || !Number.isInteger(args[key])) {
+    throw new Error(`${key} must be an integer`);
+  }
+  if (args[key] < min || (max != null && args[key] > max)) {
+    throw new Error(max == null ? `${key} must be >= ${min}` : `${key} must be between ${min} and ${max}`);
+  }
+  return args[key];
+}
+
+function optionalBool(args, key) {
+  if (!(key in args) || args[key] == null) return false;
+  if (typeof args[key] !== "boolean") throw new Error(`${key} must be a boolean`);
+  return args[key];
+}
+
+function optionalSort(args) {
+  if (!("sort" in args) || args.sort == null || args.sort === "") return undefined;
+  if (typeof args.sort !== "string") throw new Error("sort must be a string");
+  if (!sorts.includes(args.sort)) throw new Error(`Unknown sort: ${args.sort}`);
+  return args.sort;
 }
 
 export async function callTool(name, args = {}) {
   try {
+    const input = asObject(args);
     if (name === "search_khanoumi") {
-      const query = String(args.query ?? "").trim();
-      const brand = String(args.brand ?? "").trim();
-      const category = String(args.category ?? "").trim();
+      const query = optionalString(input, "query");
+      const brand = optionalString(input, "brand");
+      const category = optionalString(input, "category");
       if (!query && !brand && !category) {
         return textResult({ error: "query, brand, or category is required" }, true);
+      }
+      const minPrice = optionalInt(input, "min_price", { min: 0, fallback: null });
+      const maxPrice = optionalInt(input, "max_price", { min: 0, fallback: null });
+      if (minPrice != null && maxPrice != null && minPrice > maxPrice) {
+        return textResult({ error: "min_price must be <= max_price" }, true);
       }
       const result = await searchProducts({
         query,
         brand,
         category,
-        inStock: args.in_stock === true,
-        minPrice: money(args.min_price),
-        maxPrice: money(args.max_price),
-        sort: args.sort,
-        page: Math.max(1, Number(args.page) || 1),
-        limit: limitOf(args.limit, 5, 10),
+        inStock: optionalBool(input, "in_stock"),
+        minPrice,
+        maxPrice,
+        sort: optionalSort(input),
+        page: optionalInt(input, "page", { min: 1, fallback: 1 }),
+        limit: optionalInt(input, "limit", { min: 1, max: 10, fallback: 5 }),
       });
       return textResult(result);
     }
     if (name === "search_filters") {
-      const query = String(args.query ?? "").trim();
-      if (!query) return textResult({ error: "query is required" }, true);
-      return textResult(await searchFilters(query));
+      return textResult(await searchFilters(requiredString(input, "query")));
     }
     if (name === "search_brands") {
       return textResult({
-        brands: await searchBrands(String(args.query ?? "").trim(), limitOf(args.limit, 8, 10)),
+        brands: await searchBrands(optionalString(input, "query"), optionalInt(input, "limit", { min: 1, max: 10, fallback: 8 })),
       });
     }
     if (name === "brand_profile") {
-      const slug = String(args.slug ?? "").trim();
-      if (!slug) return textResult({ error: "slug is required" }, true);
-      return textResult(await brandProfile(slug, limitOf(args.limit, 4, 8)));
+      return textResult(
+        await brandProfile(requiredString(input, "slug"), optionalInt(input, "limit", { min: 1, max: 8, fallback: 4 })),
+      );
     }
     if (name === "product_details") {
-      const id = String(args.id ?? "").trim();
-      if (!id) return textResult({ error: "id is required" }, true);
-      return textResult(await productDetails(id));
+      return textResult(await productDetails(requiredString(input, "id")));
     }
     return textResult({ error: `Unknown tool: ${name}` }, true);
   } catch (err) {
