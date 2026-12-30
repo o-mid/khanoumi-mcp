@@ -1,67 +1,44 @@
 # Khanoumi MCP
 
-Read-only MCP server for the [Khanoumi](https://www.khanoumi.com/) catalog. An agent can search products, narrow by brand, category, price, and stock, and open a product page with the current Toman price, rating, and colors.
+Read-only MCP server for the [Khanoumi](https://www.khanoumi.com/) catalog. A client can search products, narrow by brand, category, price, and stock, and open a product with the current Toman price, rating, and colors.
 
 No API key. Nothing is written back to the shop. This project is not affiliated with Khanoumi.
 
-## Use it
+The framework version of this idea lives in [mcp-connector-kit](https://github.com/o-mid/mcp-connector-kit).
 
-The server is already running. Add this URL in your agent.
+## Quickstart
 
-```
-https://khanoumi-mcp-production.up.railway.app/mcp
-```
-
-`GET https://khanoumi-mcp-production.up.railway.app/health` returns the version.
-
-### Cursor
-
-Open Cursor Settings, then MCP, and add a new server. Or put this in `~/.cursor/mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "khanoumi": {
-      "url": "https://khanoumi-mcp-production.up.railway.app/mcp"
-    }
-  }
-}
-```
-
-### Claude
-
-On claude.ai or Claude Desktop: Customize, then Connectors, then Add custom connector. Paste the URL. Leave OAuth empty.
-
-In Claude Code:
+Node.js 18 or newer. This repo has no package dependencies.
 
 ```bash
-claude mcp add --transport http khanoumi https://khanoumi-mcp-production.up.railway.app/mcp
-```
-
-### ChatGPT
-
-Open Settings, then Apps (or Connectors). Turn on Developer mode under Advanced. Create a connector, name it Khanoumi, paste the URL, and choose no authentication. Enable that connector in a new chat before you ask.
-
-### Run it yourself
-
-Node.js 18 or newer. No dependencies.
-
-```bash
+git clone https://github.com/o-mid/khanoumi-mcp.git
+cd khanoumi-mcp
 npm start
 ```
 
-That listens on `PORT` (default 8787). Clients post JSON-RPC to `/mcp`.
+`npm start` listens on `PORT` (default 8787). These commands were run against that process:
 
-```json
-{
-  "mcpServers": {
-    "khanoumi": {
-      "command": "node",
-      "args": ["src/index.js"]
-    }
-  }
-}
+```bash
+curl -sS http://127.0.0.1:8787/health
+# {"ok":true,"name":"khanoumi-mcp","version":"0.1.0"}
+
+curl -sS -X POST http://127.0.0.1:8787/mcp \
+  -H 'content-type: application/json' \
+  -H 'accept: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
+
+That list call returned the five tools below. A follow-up `search_khanoumi` call with `query` `کرم` and `limit` 2 returned two product cards.
+
+Stdio clients can launch `node src/index.js` with no `--http` flag. `examples/mcp.json` is that stdio config.
+
+```bash
+npm test
+```
+
+`npm test` replays recorded Khanoumi responses from `test/fixtures`. It does not call the shop.
+
+A public HTTP deployment answered `GET https://khanoumi-mcp-production.up.railway.app/health` with `{"ok":true,"name":"khanoumi-mcp","version":"0.1.0"}` while this README was written. That host is a separate deploy of earlier code. Run this repo locally to get the checks described here.
 
 ## Tools
 
@@ -73,14 +50,24 @@ That listens on `PORT` (default 8787). Clients post JSON-RPC to `/mcp`.
 | `brand_profile` | One brand and a few of its products |
 | `product_details` | Price, stock, rating, short description, and each color with its own price |
 
-`search_khanoumi` accepts `query`, `brand` (slug, for example `sheglam`), `category` (a key from `search_filters`, for example `cat1Key:skincare`), `min_price`, `max_price`, `in_stock`, `sort` (`relevance`, `popular`, `cheapest`, `expensive`, `newest`), `page`, and `limit` (1–10).
+`search_khanoumi` needs `query`, `brand`, or `category`. Other fields: `brand` (slug, for example `sheglam`), `category` (a key from `search_filters`, for example `cat1Key:skincare`), `min_price`, `max_price`, `in_stock`, `sort` (`relevance`, `popular`, `cheapest`, `expensive`, `newest`), `page` (integer ≥ 1), and `limit` (integer 1–10).
 
-A brand filter is applied again on the result, so a Sheglam search stays Sheglam. A query has to appear in the product or brand name.
+A brand filter is applied again on the result, so a Sheglam search stays Sheglam. Query tokens of two or more characters have to appear in the product or brand name.
 
-## How fresh the data is
+## Data path
 
 ![How a question reaches Khanoumi](assets/how-it-works.png)
 
-Nothing is stored as a product database. Each call reads Khanoumi's public catalog. A response is kept in memory for 3 minutes so a follow-up question does not hit Khanoumi again immediately. After that, the next call reads Khanoumi again. Prices and stock change on Khanoumi's side whenever they change there.
+Nothing is stored as a product database. Each uncached call reads Khanoumi's public catalog at `https://www.khanoumi.com`. A successful response is kept in memory for 3 minutes, up to 64 entries. After that, the next call reads Khanoumi again. Prices and stock change on Khanoumi's side whenever they change there.
 
-Calls are spaced 400ms apart. The product link is the place to confirm a price. There is no cart, checkout, wishlist, or order tool. Review text is not included. The product page includes the rating and how many comments it shows.
+Uncached calls are spaced 400ms apart. Each outbound request times out after 15 seconds and is refused if the URL is not `https://www.khanoumi.com`. Redirects are not followed. The product link is the place to confirm a price.
+
+## Known limits
+
+- HTTP accepts `POST /mcp` and `OPTIONS /mcp`. `GET /mcp` returns 405. There is no server-sent event stream for server-initiated messages.
+- JSON-RPC batches are rejected. A JSON `null` body is an invalid request; it used to crash the HTTP process.
+- Request bodies and upstream responses are capped at 1,000,000 bytes. HTTP requests time out after 30 seconds; headers after 10 seconds.
+- String arguments are capped at 200 characters. `page`, `limit`, and prices must be integers. `in_stock` must be a boolean.
+- Khanoumi currently answers an unknown product slug with HTTP 500. This server maps that, and a 404, to `Product not found`. A real Khanoumi outage on that path can look the same.
+- There is no cart, checkout, wishlist, or order tool. Review text is not included. The product page includes the rating and how many comments it shows.
+- `scripts/verify.mjs` is a live check against a running server and the shop. CI runs `npm test` only.
