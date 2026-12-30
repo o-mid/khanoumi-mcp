@@ -1,8 +1,12 @@
 const SITE = "https://www.khanoumi.com";
 const API = `${SITE}/api/ntl/v1`;
+const ALLOWED_HOST = "www.khanoumi.com";
 const UA = "khanoumi-mcp/0.1 (+read-only catalog demo)";
 const GAP_MS = 400;
 const CACHE_MS = 3 * 60 * 1000;
+const CACHE_MAX = 64;
+const FETCH_TIMEOUT_MS = 15000;
+const MAX_RESPONSE_BYTES = 1_000_000;
 
 const SORTS = {
   relevance: "",
@@ -44,6 +48,11 @@ export function plainText(value, max = 900) {
   return text.length > max ? `${text.slice(0, max).trim()}…` : text;
 }
 
+export function clearCache() {
+  cache.clear();
+  lastCall = 0;
+}
+
 function cacheGet(key) {
   const hit = cache.get(key);
   if (!hit) return null;
@@ -54,6 +63,14 @@ function cacheGet(key) {
   return hit.value;
 }
 
+function cacheSet(key, value) {
+  if (cache.size >= CACHE_MAX) {
+    const oldest = cache.keys().next().value;
+    cache.delete(oldest);
+  }
+  cache.set(key, { exp: Date.now() + CACHE_MS, value });
+}
+
 function api(path, params) {
   const url = new URL(`${API}${path}`);
   for (const [key, value] of Object.entries(params || {})) {
@@ -62,8 +79,42 @@ function api(path, params) {
   return url;
 }
 
+export function assertAllowedUrl(url) {
+  let parsed;
+  try {
+    parsed = new URL(String(url));
+  } catch {
+    throw new Error("Blocked outbound URL");
+  }
+  if (parsed.protocol !== "https:" || parsed.hostname !== ALLOWED_HOST) {
+    throw new Error("Blocked outbound host");
+  }
+  return parsed;
+}
+
+async function readBody(res) {
+  const declared = Number(res.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) {
+    throw new Error("Upstream response too large");
+  }
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length > MAX_RESPONSE_BYTES) {
+    throw new Error("Upstream response too large");
+  }
+  return buf.toString("utf8");
+}
+
+function upstreamError(status, json, text) {
+  const message = json?.errors?.[0]?.message || String(text || "").slice(0, 160);
+  const err = new Error(`HTTP ${status}: ${message}`);
+  err.status = status;
+  err.code = json?.errors?.[0]?.code || null;
+  return err;
+}
+
 async function getJson(url) {
-  const key = String(url);
+  const parsed = assertAllowedUrl(url);
+  const key = parsed.toString();
   const cached = cacheGet(key);
   if (cached) return cached;
   const wait = GAP_MS - (Date.now() - lastCall);
@@ -71,9 +122,14 @@ async function getJson(url) {
   lastCall = Date.now();
   const res = await fetch(key, {
     headers: { accept: "application/json", "user-agent": UA },
-    signal: AbortSignal.timeout(15000),
+    redirect: "error",
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
-  const text = await res.text();
+  const finalUrl = res.url ? assertAllowedUrl(res.url) : parsed;
+  if (finalUrl.hostname !== ALLOWED_HOST) {
+    throw new Error("Blocked outbound host");
+  }
+  const text = await readBody(res);
   let json;
   try {
     json = JSON.parse(text);
@@ -81,10 +137,9 @@ async function getJson(url) {
     json = null;
   }
   if (!res.ok || json?.isSuccess === false) {
-    const message = json?.errors?.[0]?.message || text.slice(0, 160);
-    throw new Error(`HTTP ${res.status}: ${message}`);
+    throw upstreamError(res.status, json, text);
   }
-  cache.set(key, { exp: Date.now() + CACHE_MS, value: json });
+  cacheSet(key, json);
   return json;
 }
 
@@ -233,7 +288,13 @@ export async function searchBrands(query, limit) {
 }
 
 export async function brandProfile(slug, limit) {
-  const meta = await getJson(api(`/catalog/brands/slug/${encodeURIComponent(slug)}`));
+  let meta;
+  try {
+    meta = await getJson(api(`/catalog/brands/slug/${encodeURIComponent(slug)}`));
+  } catch (err) {
+    if (err.status === 404) throw new Error("Brand not found");
+    throw err;
+  }
   const brand = meta?.data;
   if (!brand?.slug) throw new Error("Brand not found");
   const products = await searchProducts({ query: "", brand: brand.slug, limit, page: 1 });
@@ -259,7 +320,13 @@ function variantRow(variant) {
 }
 
 export async function productDetails(slug) {
-  const json = await getJson(api(`/products/slug/${encodeURIComponent(slug)}`));
+  let json;
+  try {
+    json = await getJson(api(`/products/slug/${encodeURIComponent(slug)}`));
+  } catch (err) {
+    if (err.status === 404 || err.status === 500) throw new Error("Product not found");
+    throw err;
+  }
   const item = json?.data;
   if (!item?.slug) throw new Error("Product not found");
   const base = card(item);
@@ -274,3 +341,12 @@ export async function productDetails(slug) {
     variants,
   };
 }
+
+export const limits = {
+  allowedHost: ALLOWED_HOST,
+  fetchTimeoutMs: FETCH_TIMEOUT_MS,
+  maxResponseBytes: MAX_RESPONSE_BYTES,
+  cacheMax: CACHE_MAX,
+  cacheMs: CACHE_MS,
+  gapMs: GAP_MS,
+};
